@@ -28,7 +28,11 @@ GitHub Pages。`main` に push すると `.github/workflows/deploy.yml` がビ�
 
 ### keep-alive
 
-Supabase 無料枠は 7 日間アクセスがないと停止するため、`.github/workflows/keepalive.yml` が 3 日ごとに軽いクエリを投げる。
+Supabase 無料枠は直近 7 日間の DB 利用が少ないと一時停止する(目安は 1 日数回のリクエスト)。
+`.github/workflows/keepalive.yml` が 1 日 2 回 RPC `public.keepalive()` を呼び、`public.keepalive` の 1 行を更新する。
+読み取りだけの ping(RLS で 0 件)では止まったため、書き込みを伴う呼び出しにしている。
+ワークフローは実行のたびに自分を enable し直して GitHub の 60 日無効化を防ぎ、失敗すると Issue を立てる。
+最後に届いた日時は SQL Editor で `select * from public.keepalive;` を実行すると確認できる。
 リポジトリの Secrets に `SUPABASE_URL` と `SUPABASE_ANON_KEY` を登録しておく。
 
 ## 構成

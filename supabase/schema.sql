@@ -66,3 +66,29 @@ drop policy if exists "photos: own delete" on storage.objects;
 create policy "photos: own delete" on storage.objects
   for delete to authenticated
   using (bucket_id = 'photos' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- keep-alive: 無料枠の一時停止を防ぐため GitHub Actions から毎日呼ぶ。
+-- 「ユーザーの DB 利用」とみなされるよう、読み取りではなく 1 行を書き換える。
+-- anon key は公開ビルドにも入っているので誰でも呼べるが、触れるのはこの 1 行だけ。
+create table if not exists public.keepalive (
+  id         integer primary key default 1 check (id = 1),
+  pinged_at  timestamptz not null default now(),
+  count      bigint not null default 0
+);
+
+-- ポリシーなしで RLS を有効化 = テーブルへの直接アクセスは不可(関数経由のみ)
+alter table public.keepalive enable row level security;
+
+create or replace function public.keepalive()
+returns timestamptz
+language sql
+security definer
+set search_path = public
+as $$
+  insert into public.keepalive (id, pinged_at, count) values (1, now(), 1)
+  on conflict (id) do update set pinged_at = now(), count = public.keepalive.count + 1
+  returning pinged_at;
+$$;
+
+revoke all on function public.keepalive() from public;
+grant execute on function public.keepalive() to anon, authenticated;

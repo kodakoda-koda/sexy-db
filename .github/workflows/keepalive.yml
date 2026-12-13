@@ -1,24 +1,59 @@
 name: Supabase keep-alive
 
-# 無料枠は 7 日間 DB アクセスがないと一時停止するため、3 日ごとに軽いクエリを投げる。
+# 無料枠は「直近 7 日間のユーザーによる DB 利用」が少ないと一時停止する。
+# 公式の目安は「1 日に数回のリクエスト」。読み取りだけ(しかも RLS で 0 件)の
+# 3 日おきの ping では止まったので、1 日 2 回、書き込みを伴う RPC を呼ぶ。
 on:
   schedule:
-    - cron: '17 3 */3 * *'
+    - cron: '17 3,15 * * *'
   workflow_dispatch:
+
+permissions:
+  actions: write   # 60 日無活動による schedule の自動無効化を防ぐ
+  issues: write    # 失敗時に Issue を立てて通知する
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Query actresses (RLS により匿名は 0 件だが DB には到達する)
+      - name: Call keepalive RPC (1 行を更新する)
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           set -eu
-          code=$(curl -sS -o /dev/null -w '%{http_code}' \
-            "$SUPABASE_URL/rest/v1/actresses?select=id&limit=1" \
-            -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_ANON_KEY")
-          echo "HTTP $code"
-          test "$code" = "200"
+          for i in 1 2 3; do
+            code=$(curl -sS -o body.txt -w '%{http_code}' -X POST \
+              "$SUPABASE_URL/rest/v1/rpc/keepalive" \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{}' || echo 000)
+            echo "attempt $i: HTTP $code $(cat body.txt 2>/dev/null)"
+            [ "$code" = "200" ] && exit 0
+            sleep 30
+          done
+          exit 1
+
+      # GitHub は 60 日間リポジトリに動きがないと schedule ワークフローを無効化する。
+      # 実行のたびに enable API を叩いてタイマーをリセットする。
+      - name: Keep this workflow enabled
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
+
+      - name: Open an issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Supabase keep-alive が失敗しています"
+          existing=$(gh issue list -R "${{ github.repository }}" --state open --search "in:title $title" --json number --jq 'length')
+          if [ "$existing" = "0" ]; then
+            gh issue create -R "${{ github.repository }}" --title "$title" \
+              --body "ワークフロー実行: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          Supabase のダッシュボードでプロジェクトが一時停止していないか確認し、必要なら復旧してください。"
+          else
+            echo "既に open な Issue があるので作成しない"
+          fi
